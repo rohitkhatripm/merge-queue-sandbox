@@ -13,8 +13,9 @@ The experiment merges the same scripted set of pull requests into a protected `m
 
 - `changes` decides what runs. Draft pull requests run nothing and fail `ci`, except batch branches
   (`train-*`, `mergify/merge-queue/*`), which always run everything. Docs-only pull requests run lint only.
-- `lint`, `unit` and `e2e` are the work jobs. They rotate over three capacity slots (job concurrency groups
-  with a queue), so at most three work jobs run at once across the repository.
+- `lint`, `unit` and `e2e` are the work jobs. They run in three capacity lanes (job concurrency groups with a
+  queue): e2e alternates over two lanes and lint and unit share the third, so at most three work jobs run at once
+  across the repository.
 - `ci` is the required check and always reports. A green full pull-request run records the tested tree and
   its parent under `refs/verified/<tree>/<parent>`.
 - On a push to `main`, a head whose tree and parent were both verified before merge skips the work jobs
