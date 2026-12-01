@@ -1,0 +1,36 @@
+# Configuration B for the merge-queue experiment. Merged only when the B run starts.
+# Standard (serial) queue: batches of up to 3, tested as a draft pull request on top of main and of the batch
+# ahead (at most 2 checks in flight), then each member squash-merged through the normal protected merge path.
+# Only pull requests carrying lead-approved enter the queue; approval.yml removes the label on any push after
+# approval, which dequeues the pull request.
+queue_rules:
+  - name: default
+    queue_conditions:
+      - check-success = ci
+      - label = lead-approved
+      - -draft
+    merge_conditions:
+      - check-success = ci
+    merge_method: squash
+    batch_size: 3
+
+merge_queue:
+  mode: serial
+  max_parallel_checks: 2
+
+pull_request_rules:
+  - name: queue what the lead approved
+    conditions:
+      - label = lead-approved
+      - check-success = ci
+      - -draft
+    actions:
+      queue:
+
+commands_restrictions:
+  queue:
+    conditions:
+      - sender = rohitkhatripm
+  dequeue:
+    conditions:
+      - sender = rohitkhatripm
