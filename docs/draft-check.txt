@@ -1,0 +1,1 @@
+draft-rule check on train-drycheck. Synthetic.
