@@ -1,0 +1,37 @@
+name: approval
+
+# Binds the lead's approval to a head commit. The `lead-approved` label stays only while the latest
+# `approved-head: <sha>` comment from the repository owner names the pull request's current head.
+# A push after approval (synchronize) or a label without a matching comment (labeled) clears it.
+# pull_request_target runs this file from main, so a pull request cannot change its own check. No PR code is checked out.
+on:
+  pull_request_target:
+    types: [synchronize, labeled, reopened]
+
+permissions: {}
+
+jobs:
+  bind:
+    if: ${{ !startsWith(github.head_ref, 'train-') && !startsWith(github.head_ref, 'mergify/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$R/issues/$PR/labels" -q '.[].name' | grep -qx lead-approved || { echo "not approved; nothing to do"; exit 0; }
+          head=$(gh api "repos/$R/pulls/$PR" -q .head.sha)
+          approved=$(gh api "repos/$R/issues/$PR/comments?per_page=100" \
+            -q "[.[] | select(.user.login == \"$OWNER\") | select(.body | test(\"^approved-head: [0-9a-f]{40}\"))] | last | .body // \"\"" \
+            | sed -n 's/^approved-head: \([0-9a-f]\{40\}\).*/\1/p')
+          if [ "$approved" = "$head" ]; then echo "approval bound to current head $head"; exit 0; fi
+          gh api -X DELETE "repos/$R/issues/$PR/labels/lead-approved" >/dev/null
+          gh api "repos/$R/issues/$PR/comments" -f body="approval-cleared: head is $head, approved head was ${approved:-none}. Fresh approval needed." >/dev/null
+          echo "cleared lead-approved: head $head, approved ${approved:-none}"

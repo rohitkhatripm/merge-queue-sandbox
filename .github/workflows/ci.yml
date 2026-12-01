@@ -1,0 +1,179 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+
+# A new push to a pull request supersedes its older run. Pushes to main never cancel each other.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.c.outputs.run }}
+      draft_blocked: ${{ steps.c.outputs.draft_blocked }}
+      scope: ${{ steps.c.outputs.scope }}
+      batch: ${{ steps.c.outputs.batch }}
+      premerge: ${{ steps.c.outputs.premerge }}
+      trained: ${{ steps.c.outputs.trained }}
+      evidence: ${{ steps.c.outputs.evidence }}
+      tree: ${{ steps.c.outputs.tree }}
+      parent: ${{ steps.c.outputs.parent }}
+      slot_lint: ${{ steps.c.outputs.slot_lint }}
+      slot_unit: ${{ steps.c.outputs.slot_unit }}
+      slot_e2e: ${{ steps.c.outputs.slot_e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: c
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          HEAD_REF: ${{ github.head_ref }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: bash .github/scripts/changes.sh
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.trained != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sbx-capacity-slot-${{ needs.changes.outputs.slot_lint }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+
+  unit:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.trained != 'true' && needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sbx-capacity-slot-${{ needs.changes.outputs.slot_unit }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+        env:
+          SBX_BASE: ${{ needs.changes.outputs.parent }}
+
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.trained != 'true' && needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sbx-capacity-slot-${{ needs.changes.outputs.slot_e2e }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run e2e
+        env:
+          E2E_SECONDS: 190
+
+  ci:
+    needs: [changes, lint, unit, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          UNIT: ${{ needs.unit.result }}
+          E2E: ${{ needs.e2e.result }}
+          DRAFT_BLOCKED: ${{ needs.changes.outputs.draft_blocked }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          TRAINED: ${{ needs.changes.outputs.trained }}
+          EVIDENCE: ${{ needs.changes.outputs.evidence }}
+          TREE: ${{ needs.changes.outputs.tree }}
+          PARENT: ${{ needs.changes.outputs.parent }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: bash .github/scripts/gate.sh
+
+  # Synthetic deployment: a push to main deploys only when this head's own full run is green, or when the identical
+  # tree passed a full pull-request run on the identical parent (trained). Nothing else deploys.
+  deploy:
+    needs: [changes, lint, unit, e2e, ci]
+    if: >-
+      always() && github.event_name == 'push' && needs.ci.result == 'success' &&
+      (needs.changes.outputs.trained == 'true' ||
+       (needs.lint.result == 'success' && needs.unit.result == 'success' && needs.e2e.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "deploying ${GITHUB_SHA} (synthetic)"
+
+  deploy-log:
+    needs: [changes, lint, unit, e2e, ci, deploy]
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TRAINED: ${{ needs.changes.outputs.trained }}
+          PREMERGE: ${{ needs.changes.outputs.premerge }}
+          EVIDENCE: ${{ needs.changes.outputs.evidence }}
+          TREE: ${{ needs.changes.outputs.tree }}
+          PARENT: ${{ needs.changes.outputs.parent }}
+          OWN: ${{ needs.lint.result }}/${{ needs.unit.result }}/${{ needs.e2e.result }}
+          CI: ${{ needs.ci.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          own_green=false; [ "$OWN" = success/success/success ] && own_green=true
+          deployed=false; [ "$DEPLOY" = success ] && deployed=true
+          # gate_unverified: deployed with neither its own full run green nor trained evidence (must stay 0).
+          # naive_unverified: a deploy-on-every-push policy would have shipped this head unverified.
+          # post_merge_only: deployed, but this tree was never verified before merge (only by its own main run).
+          gate_unverified=0; if $deployed && ! $own_green && [ "$TRAINED" != true ]; then gate_unverified=1; fi
+          naive_unverified=0; if ! $own_green && [ "$TRAINED" != true ]; then naive_unverified=1; fi
+          post_merge_only=0; if $deployed && [ "$PREMERGE" != true ]; then post_merge_only=1; fi
+          printf 'utc\tsha\ttree\tparent\tpremerge\ttrained\town\tci\tdeployed\tgate_unverified\tnaive_unverified\tpost_merge_only\trun\tevidence\n' > deploy-log.tsv
+          printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$TREE" "$PARENT" \
+            "$PREMERGE" "$TRAINED" "$OWN" "$CI" "$deployed" "$gate_unverified" "$naive_unverified" "$post_merge_only" \
+            "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" "$EVIDENCE" >> deploy-log.tsv
+          { echo '```'; cat deploy-log.tsv; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat deploy-log.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log
+          path: deploy-log.tsv
+          retention-days: 30
+          overwrite: true
