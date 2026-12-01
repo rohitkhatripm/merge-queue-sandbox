@@ -1,1 +1,2 @@
 Dry-run note 1. Synthetic.
+Second line.
