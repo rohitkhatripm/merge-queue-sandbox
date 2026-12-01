@@ -1,0 +1,3 @@
+Dry-run note 1. Synthetic.
+Second line.
+Third line (pushed after re-approval).
