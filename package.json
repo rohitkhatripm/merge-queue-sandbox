@@ -1,0 +1,18 @@
+{
+  "name": "merge-queue-sandbox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Synthetic toy service for a merge-queue experiment.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "tsc --noEmit && node scripts/lint.mjs",
+    "test": "vitest run",
+    "e2e": "npm run build && node e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
