@@ -4,7 +4,7 @@
 #  - A pull request that only touches *.md runs lint only (scope=docs). Batch branches and main are always scope=full.
 #  - On a push to main: premerge=true when this exact tree passed a full pull-request run (refs/verified/<tree>/*);
 #    trained=true when it passed on this exact parent too and the commit has one parent. Trained heads skip the work jobs.
-#  - Work jobs rotate over three capacity slots by run number, so at most three work jobs run at once repo-wide.
+#  - Work jobs run in three capacity lanes (job concurrency groups with a queue), so at most three run at once repo-wide.
 set -euo pipefail
 tree=$(git rev-parse 'HEAD^{tree}')
 parent=$(git rev-parse 'HEAD^1')
@@ -35,6 +35,7 @@ n=${RUN_NUMBER:-0}
   echo "run=$run"; echo "draft_blocked=$draft_blocked"; echo "scope=$scope"; echo "batch=$batch"
   echo "premerge=$premerge"; echo "trained=$trained"; echo "evidence=$evidence"
   echo "tree=$tree"; echo "parent=$parent"
-  echo "slot_lint=$(( n % 3 + 1 ))"; echo "slot_unit=$(( (n + 1) % 3 + 1 ))"; echo "slot_e2e=$(( (n + 2) % 3 + 1 ))"
+  # Lanes: the slow e2e jobs alternate over lanes 1 and 2; the short lint and unit jobs share lane 3.
+  echo "slot_lint=3"; echo "slot_unit=3"; echo "slot_e2e=$(( n % 2 + 1 ))"
 } >> "$GITHUB_OUTPUT"
 echo "event=$EVENT ref=${HEAD_REF:-main} run=$run draft_blocked=$draft_blocked scope=$scope premerge=$premerge trained=$trained"
